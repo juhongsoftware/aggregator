@@ -1,71 +1,66 @@
 name: Collect
 on:
-  # executed once a week on Sundays at 00:00
+  # 每月 1 日 03:00 UTC 运行一次：低频、限页数、限线程，避免触发平台滥用判定
   schedule:
-    - cron: "0 0 * * 1"
+    - cron: "0 3 1 * *"
   workflow_dispatch:
-
 concurrency:
   group: ${{ github.repository }}
   cancel-in-progress: true
-
 env:
   # time zone
   TZ: Asia/Shanghai
-
   # github access token
   GIST_PAT: ${{ secrets.GIST_PAT }}
-
   # github username and gist id, separated by '/'
   GIST_LINK: ${{ secrets.GIST_LINK }}
-
-  # the url to the list of airports that you maintain yourself
-  # each line include domain, coupon and invitation code, the domain must be included, and the latter two items are optional
+  # 自维护机场清单（可选），用于替代对内置全量清单的抓取
   CUSTOMIZE_LINK: ${{ secrets.CUSTOMIZE_LINK }}
-
   # include special protocols, such as vless hysteria2 and hysteria
   ENABLE_SPECIAL_PROTOCOLS: ${{ vars.ENABLE_SPECIAL_PROTOCOLS }}
-
 jobs:
   process:
     runs-on: ubuntu-latest
-
+    # 硬性上限：单次任务最多 20 分钟，避免长时间占用平台资源
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: main
-
       - name: Prepare
         uses: actions/setup-python@v5
         with:
           python-version: "3.x"
           architecture: "x64"
           cache: "pip"
-
       - name: Install
         run: pip3 install -r requirements.txt
-
       - name: Check
         run: |
           if [ -z "$GIST_PAT" ]; then
               echo "Error: environment 'GIST_PAT' cannot be empty"
               exit 1
           fi
-
           if [ -z "$GIST_LINK" ]; then
               echo "Error: environment 'GIST_LINK' cannot be empty"
               exit 1
           fi
-
           LINK_PARTS=$(echo "$GIST_LINK" | awk -F'/' 'NF==2 && $1!="" && $2!=""')
           if [ -z "$LINK_PARTS" ]; then
               echo "Error: environment 'GIST_LINK' is not valid, should be 'username/gist_id' format"
               exit 1
           fi
-
-      - name: Collect
-        run: python -u subscribe/collect.py --all --overwrite --skip
-
+      - name: Collect (rate-limited)
+        # 合规化参数：
+        #   -p 1     仅取最新 1 页站点清单，不做历史全量翻页
+        #   -c       跳过需要人机验证的站点
+        #   -d 3000  丢弃延迟高于 3000ms 的节点
+        #   -f 5     只保留剩余流量 >= 5GB 的订阅
+        #   -l 72    只保留剩余有效期 >= 72 小时的订阅
+        #   -n 16    并发线程降至 16
+        #   -s       跳过节点可用性检测，降低出站压力
+        #   -t clash 只生成 clash 一份配置
+        run: python -u subscribe/collect.py --all -t clash -p 1 -c -d 3000 -f 5 -l 72 -n 16 -s
       - name: Timestamp
         run: date
